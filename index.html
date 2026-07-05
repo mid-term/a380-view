@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Airbus 3D Flight</title>
+<style>
+  :root{ --ink:#e8edf2; --dim:#7d8a96; --accent:#2f7bd9; --bg:#0b1016; }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  html,body{height:100%;overflow:hidden;background:var(--bg);font-family:"Avenir Next","Helvetica Neue",Meiryo,sans-serif;color:var(--ink);}
+  #canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab;}
+  #canvas:active{cursor:grabbing;}
+  .hud{position:fixed;left:16px;top:14px;pointer-events:none;z-index:4;}
+  .hud h1{font-size:18px;font-weight:600;letter-spacing:.12em;}
+  .hud h1 span{color:var(--accent);}
+  .hud p{font-size:10px;color:var(--dim);letter-spacing:.2em;margin-top:3px;}
+  .specs{position:fixed;left:16px;bottom:16px;font-size:11px;color:var(--dim);line-height:1.8;pointer-events:none;letter-spacing:.05em;z-index:4;}
+  .specs b{color:var(--ink);font-weight:500;margin-left:8px;}
+  button{
+    background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);
+    color:var(--ink);font-size:12px;padding:8px 12px;border-radius:7px;cursor:pointer;
+    letter-spacing:.06em;backdrop-filter:blur(6px);user-select:none;-webkit-user-select:none;
+  }
+  button:hover{background:rgba(255,255,255,.14);}
+  button.on{border-color:var(--accent);color:#9cc4ef;}
+  .menu{position:fixed;right:14px;top:14px;display:flex;flex-direction:column;gap:7px;align-items:flex-end;z-index:5;}
+  .controls{position:fixed;right:14px;bottom:16px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;z-index:5;}
+  body.manual .controls{right:50%;transform:translateX(50%);bottom:16px;}
+  body.manual #btnFly{display:none;}
+  body.manual .specs{display:none;}
+  /* 操縦パッド */
+  .pad{position:fixed;bottom:96px;display:none;gap:10px;z-index:6;}
+  body.manual .pad{display:grid;}
+  .pad-left{left:18px;grid-template-columns:72px;gap:12px;}
+  .pad-right{right:18px;grid-template-columns:repeat(3,66px);grid-template-rows:66px 66px;gap:8px;}
+  .pbtn{
+    width:100%;height:66px;border-radius:16px;font-size:15px;font-weight:600;
+    background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.22);
+    touch-action:none;
+  }
+  .pad-left .pbtn{height:72px;font-size:14px;}
+  .pbtn:active,.pbtn.held{background:rgba(47,123,217,.5);border-color:var(--accent);}
+  #thr{font-size:11px;color:var(--dim);text-align:center;letter-spacing:.1em;}
+  @media (max-width:640px){ .specs{display:none} .hud p{display:none} }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div class="hud"><h1 id="hudTitle">AIRBUS <span>A380-800</span></h1><p id="hudSub">WORLD'S LARGEST PASSENGER AIRLINER</p></div>
+<div class="specs" id="specs"></div>
+
+<div class="menu">
+  <button id="btnCraft">機体：A380</button>
+  <button id="btnDay">🌙 夜</button>
+  <button id="btnCam">視点：自由</button>
+  <button id="btnRotate" class="on">自動回転</button>
+  <button id="btnView">視点リセット</button>
+</div>
+
+<div class="controls">
+  <button id="btnFly">離陸（自動）</button>
+  <button id="btnMan">操縦する</button>
+  <button id="btnGear">ギア展開</button>
+  <button id="btnFlaps">フラップ</button>
+</div>
+
+<div class="pad pad-left">
+  <button class="pbtn" data-k="thrUp">出力 ＋</button>
+  <div id="thr">PWR 0%</div>
+  <button class="pbtn" data-k="thrDn">出力 −</button>
+</div>
+<div class="pad pad-right">
+  <button class="pbtn" data-k="left">◀</button>
+  <button class="pbtn" data-k="up">▲ 上昇</button>
+  <button class="pbtn" data-k="right">▶</button>
+  <div></div>
+  <button class="pbtn" data-k="down">▼ 下降</button>
+  <div></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const canvas = document.getElementById('canvas');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2500);
+
+/* ---------- ライト ---------- */
+const key = new THREE.DirectionalLight(0xffffff, 1.05);
+key.position.set(60, 90, 50);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.left = -280; key.shadow.camera.right = 280;
+key.shadow.camera.top = 280; key.shadow.camera.bottom = -280;
+key.shadow.camera.far = 500;
+scene.add(key);
+const hemi = new THREE.HemisphereLight(0x8fb4d9, 0x1a222c, .55);
+scene.add(hemi);
+const rim = new THREE.DirectionalLight(0x4a7fbf, .45);
+rim.position.set(-70, 25, -60);
+scene.add(rim);
+
+/* ---------- 地面と空港（滑走路480m級） ---------- */
+const gYw = -9.2;   // 地面の高さ（ワールド）
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(900, 64),
+  new THREE.MeshStandardMaterial({color:0x121a24, roughness:.95})
+);
+ground.rotation.x = -Math.PI/2; ground.position.y = gYw;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const airport = new THREE.Group();
+scene.add(airport);
+function flat(w, d, color, x, z, y){
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({color, roughness:.95}));
+  m.rotation.x = -Math.PI/2; m.position.set(x, gYw + y, z);
+  m.receiveShadow = true; airport.add(m);
+}
+flat(500, 18, 0x23272d, 0, 0, .02);                                   // 滑走路
+for(let x = -230; x <= 230; x += 14) flat(7, .55, 0xe8edf2, x, 0, .04);
+for(const ex of [-240, 240]) for(const z of [-7, -5, -3, 3, 5, 7])
+  flat(11, 1, 0xe8edf2, ex + (ex < 0 ? 6 : -6), z, .04);
+flat(500, 10, 0x2c3138, 0, 40, .015);                                 // 誘導路
+flat(10, 32, 0x2c3138, -215, 20, .015);
+flat(10, 32, 0x2c3138, 215, 20, .015);
+for(let x = -220; x <= 220; x += 12) flat(4.5, .45, 0xd9b23c, x, 40, .03);
+flat(200, 70, 0x33383f, 0, 100, .012);                                // エプロン
+const term = new THREE.Mesh(new THREE.BoxGeometry(160, 11, 20), new THREE.MeshStandardMaterial({color:0x3c444d, roughness:.6, metalness:.3}));
+term.position.set(0, gYw + 5.5, 142); term.castShadow = term.receiveShadow = true; airport.add(term);
+const glass = new THREE.Mesh(new THREE.BoxGeometry(158, 5, .5), new THREE.MeshStandardMaterial({color:0x9ec8e8, roughness:.12, metalness:.8}));
+glass.position.set(0, gYw + 6, 131.7); airport.add(glass);
+const shaft = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.4, 30, 16), new THREE.MeshStandardMaterial({color:0xc8ced4, roughness:.5}));
+shaft.position.set(-110, gYw + 15, 120); shaft.castShadow = true; airport.add(shaft);
+const cab = new THREE.Mesh(new THREE.CylinderGeometry(5, 4, 5.5, 16), new THREE.MeshStandardMaterial({color:0x1d2733, roughness:.2, metalness:.6}));
+cab.position.set(-110, gYw + 32.5, 120); cab.castShadow = true; airport.add(cab);
+const lightGeo = new THREE.SphereGeometry(.32, 8, 8);
+const rwyLights = [];
+for(let x = -240; x <= 240; x += 20) for(const z of [-9.8, 9.8]){
+  const l = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({color:0xffe2a0}));
+  l.position.set(x, gYw + .3, z); airport.add(l); rwyLights.push(l);
+}
+for(let z = -8; z <= 8; z += 2.6){
+  const a = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({color:0x58e08a}));
+  a.position.set(-244, gYw + .3, z); airport.add(a); rwyLights.push(a);
+  const b = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({color:0xe05858}));
+  b.position.set(244, gYw + .3, z); airport.add(b); rwyLights.push(b);
+}
+
+/* ---------- 昼夜 ---------- */
+let night = true;
+function applyTime(){
+  if(night){
+    scene.background = new THREE.Color(0x0b1016);
+    scene.fog = new THREE.Fog(0x0b1016, 260, 1100);
+    key.intensity = .55; key.color.set(0xbcd0e8);
+    hemi.intensity = .4; hemi.color.set(0x8fb4d9); hemi.groundColor.set(0x1a222c);
+    rim.intensity = .5;
+    ground.material.color.set(0x121a24);
+    rwyLights.forEach(l => l.scale.setScalar(1.3));
+  }else{
+    scene.background = new THREE.Color(0x9cc4e4);
+    scene.fog = new THREE.Fog(0x9cc4e4, 350, 1500);
+    key.intensity = 1.35; key.color.set(0xfff2dd);
+    hemi.intensity = .85; hemi.color.set(0xdfeeff); hemi.groundColor.set(0x6b7f5a);
+    rim.intensity = .12;
+    ground.material.color.set(0x5d7a4c);
+    rwyLights.forEach(l => l.scale.setScalar(.7));
+  }
+  document.getElementById('btnDay').textContent = night ? '🌙 夜' : '☀️ 昼';
+}
+
+/* ---------- 共通マテリアル ---------- */
+const matBody   = new THREE.MeshStandardMaterial({color:0xf2f4f6, roughness:.35, metalness:.15});
+const matBelly  = new THREE.MeshStandardMaterial({color:0xb9c2cb, roughness:.4,  metalness:.2});
+const matDark   = new THREE.MeshStandardMaterial({color:0x1d2733, roughness:.3,  metalness:.3});
+const matEngine = new THREE.MeshStandardMaterial({color:0xd8dde2, roughness:.3,  metalness:.5});
+const matFan    = new THREE.MeshStandardMaterial({color:0x2a2f36, roughness:.6,  metalness:.7});
+const matGlass  = new THREE.MeshStandardMaterial({color:0x101820, roughness:.15, metalness:.6});
+const matStrut  = new THREE.MeshStandardMaterial({color:0xaeb6bf, roughness:.35, metalness:.7});
+const matTire   = new THREE.MeshStandardMaterial({color:0x15181c, roughness:.9});
+
+/* ---------- 機体ビルダー（機首 = +x） ---------- */
+function buildAircraft(cfg){
+  const root = new THREE.Group();
+  const refs = {flapPivots:[], mainGears:[], noseGear:null};
+  const A = (m, g = root) => { m.castShadow = m.receiveShadow = true; g.add(m); return m; };
+  const L = cfg.L, RY = cfg.ry, RZ = cfg.rz;
+
+  // 胴体
+  const fus = A(new THREE.Mesh(new THREE.CylinderGeometry(1, 1, L*0.56, 40, 1, true), matBody));
+  fus.rotation.z = Math.PI/2; fus.scale.set(RY, 1, RZ);
+  const nose = A(new THREE.Mesh(new THREE.SphereGeometry(1, 36, 28), matBody));
+  nose.position.x = L*0.28; nose.scale.set(cfg.noseLen, RY, RZ);
+  const tail = A(new THREE.Mesh(new THREE.SphereGeometry(1, 36, 28), matBody));
+  tail.position.set(-L*0.28, 0.3, 0); tail.rotation.z = -0.10;
+  tail.scale.set(cfg.tailLen, RY*0.93, RZ*0.92);
+  const belly = A(new THREE.Mesh(new THREE.CylinderGeometry(1, 1, L*0.5, 40, 1, false, Math.PI*0.62, Math.PI*0.76), matBelly));
+  belly.rotation.z = Math.PI/2; belly.scale.set(RY+.02, 1, RZ+.02); belly.position.y = -.02;
+  const cp = A(new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16, 0, Math.PI*2, 0, Math.PI*0.5), matGlass));
+  cp.position.set(cfg.cockpit.x, cfg.cockpit.y, 0);
+  cp.rotation.z = -Math.PI/2 + 0.25;
+  cp.scale.set(cfg.cockpit.s, cfg.cockpit.s*1.1, cfg.cockpit.s*1.25);
+
+  // 窓
+  const winGeo = new THREE.BoxGeometry(.32, .28, .05);
+  for(const deck of cfg.decks){
+    for(let i = 0; i < cfg.winRows; i++){
+      const x = L*0.24 - i*cfg.winStep;
+      for(const s of [1, -1]){
+        const w = A(new THREE.Mesh(winGeo, matDark));
+        w.position.set(x, deck.y, s*RZ*deck.zf);
+        w.rotation.y = s*Math.PI/2;
+      }
+    }
+  }
+
+  // 主翼（wsでスケール）
+  const ws = cfg.wingScale;
+  function wing(side){
+    const sh = new THREE.Shape();
+    sh.moveTo(0,0); sh.lineTo(-13.5*ws, 21*ws); sh.lineTo(-17.5*ws, 21.5*ws); sh.lineTo(-9.5*ws, 0); sh.lineTo(0,0);
+    const geo = new THREE.ExtrudeGeometry(sh, {depth:.55*ws, bevelEnabled:true, bevelThickness:.18*ws, bevelSize:.3*ws, bevelSegments:2});
+    const m = A(new THREE.Mesh(geo, matBody));
+    m.rotation.x = side*(Math.PI/2 - 0.10);
+    m.position.set(cfg.wingX, cfg.wingY, side*cfg.wingZ0);
+    // ウイングレット（シャークレット）
+    if(cfg.winglet){
+      const wl = A(new THREE.Mesh(new THREE.BoxGeometry(1.35*ws, 2.6*ws, .12), matBody));
+      const tipY = cfg.wingY + 21.2*ws*0.10 + .3;
+      wl.position.set(cfg.wingX - 15.6*ws, tipY + 1.1*ws, side*(cfg.wingZ0 + 21.1*ws));
+      wl.rotation.z = -0.35;
+      wl.rotation.x = side*0.35;
+      const wlTip = A(new THREE.Mesh(new THREE.BoxGeometry(1.0*ws, .5*ws, .13), new THREE.MeshStandardMaterial({color:cfg.finColor, roughness:.45})));
+      wlTip.position.set(cfg.wingX - 15.9*ws, tipY + 2.3*ws, side*(cfg.wingZ0 + 21.4*ws));
+      wlTip.rotation.z = -0.35; wlTip.rotation.x = side*0.35;
+    }
+  }
+  wing(1); wing(-1);
+
+  // フラップ（後退角に沿った可動翼）
+  function flap(side, f, lenF, chord){
+    const hx = cfg.wingX + (-9.5 - 8*f)*ws + .35*ws;
+    const yaw = new THREE.Group();
+    yaw.position.set(hx, cfg.wingY - .25, side*(cfg.wingZ0 + f*21.5*ws));
+    yaw.rotation.y = -side*0.356;
+    const pivot = new THREE.Group();
+    const m = A(new THREE.Mesh(new THREE.BoxGeometry(chord*ws, .2, lenF*21.5*ws), matBelly));
+    m.position.x = -chord*ws/2;
+    pivot.add(m); yaw.add(pivot); root.add(yaw);
+    refs.flapPivots.push(pivot);
+  }
+  for(const s of [1,-1]){ flap(s, .23, .35, 1.7); flap(s, .65, .40, 1.4); }
+
+  // 尾翼
+  {
+    const sh = new THREE.Shape();
+    sh.moveTo(0,0); sh.lineTo(-4.6,10.5); sh.lineTo(-8.2,10.8); sh.lineTo(-9.5,0); sh.lineTo(0,0);
+    const fin = A(new THREE.Mesh(new THREE.ExtrudeGeometry(sh, {depth:.45, bevelEnabled:true, bevelThickness:.12, bevelSize:.2, bevelSegments:2}),
+      new THREE.MeshStandardMaterial({color:cfg.finColor, roughness:.45, metalness:.1})));
+    fin.scale.setScalar(cfg.tailScale);
+    fin.position.set(-L*0.36, RY*0.6, -0.22*cfg.tailScale);
+  }
+  function hTail(side){
+    const sh = new THREE.Shape();
+    sh.moveTo(0,0); sh.lineTo(-5.2,8.2); sh.lineTo(-7.4,8.4); sh.lineTo(-4.2,0); sh.lineTo(0,0);
+    const m = A(new THREE.Mesh(new THREE.ExtrudeGeometry(sh, {depth:.3, bevelEnabled:true, bevelThickness:.1, bevelSize:.18, bevelSegments:2}), matBody));
+    m.scale.setScalar(cfg.tailScale);
+    m.rotation.x = side*(Math.PI/2 - 0.08);
+    m.position.set(-L*0.42, RY*0.28, side*0.5*cfg.tailScale);
+  }
+  hTail(1); hTail(-1);
+
+  // エンジン
+  function engine(x, z){
+    const g = new THREE.Group();
+    const nac = A(new THREE.Mesh(new THREE.CylinderGeometry(1.28, 1.12, 3.6, 28), matEngine), g);
+    nac.rotation.z = Math.PI/2;
+    const lip = A(new THREE.Mesh(new THREE.TorusGeometry(1.24, .14, 14, 28), matDark), g);
+    lip.rotation.y = Math.PI/2; lip.position.x = 1.8;
+    const fan = A(new THREE.Mesh(new THREE.CircleGeometry(1.12, 28), matFan), g);
+    fan.rotation.y = Math.PI/2; fan.position.x = 1.75;
+    const cone = A(new THREE.Mesh(new THREE.ConeGeometry(.5, 1.6, 20), matEngine), g);
+    cone.rotation.z = -Math.PI/2; cone.position.x = -2.4;
+    const py = A(new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, .35), matBelly), g);
+    py.position.set(-.4, 1.4, 0);
+    g.scale.setScalar(cfg.engScale);
+    g.position.set(x, cfg.engY, z);
+    root.add(g);
+  }
+  for(const e of cfg.engines) engine(e[0], e[1]);
+
+  // ランディングギア
+  function wheel(g, x, z, r){
+    const w = A(new THREE.Mesh(new THREE.CylinderGeometry(r, r, r*.7, 20), matTire), g);
+    w.rotation.x = Math.PI/2; w.position.set(x, 0, z);
+    const h = A(new THREE.Mesh(new THREE.CylinderGeometry(r*.4, r*.4, r*.75, 14), matStrut), g);
+    h.rotation.x = Math.PI/2; h.position.set(x, 0, z);
+  }
+  const ng = new THREE.Group();
+  ng.position.set(cfg.gear.noseX, cfg.gear.pivotY + .2, 0);
+  const nStrut = A(new THREE.Mesh(new THREE.CylinderGeometry(.2, .2, cfg.gear.strut, 12), matStrut), ng);
+  nStrut.position.y = -cfg.gear.strut/2;
+  const nAxle = new THREE.Group(); nAxle.position.y = -cfg.gear.strut - .1;
+  wheel(nAxle, 0, .4, cfg.gear.wheelR*.82); wheel(nAxle, 0, -.4, cfg.gear.wheelR*.82);
+  ng.add(nAxle); root.add(ng); refs.noseGear = ng;
+
+  for(const [mx, side] of cfg.gear.mains){
+    const g = new THREE.Group();
+    g.position.set(mx, cfg.gear.pivotY, side*cfg.gear.mainZ);
+    const st = A(new THREE.Mesh(new THREE.CylinderGeometry(.28, .28, cfg.gear.strut, 12), matStrut), g);
+    st.position.y = -cfg.gear.strut/2;
+    const bogie = new THREE.Group(); bogie.position.y = -cfg.gear.strut;
+    if(cfg.gear.bogie === 4){
+      const beam = A(new THREE.Mesh(new THREE.BoxGeometry(3, .4, .5), matStrut), bogie);
+      beam.position.y = -.1;
+      for(const wx of [1.1, -1.1]) for(const wz of [.62, -.62]) wheel(bogie, wx, wz, cfg.gear.wheelR);
+    }else{
+      for(const wz of [.55, -.55]) wheel(bogie, 0, wz, cfg.gear.wheelR);
+    }
+    g.add(bogie); g.userData.side = side;
+    root.add(g); refs.mainGears.push(g);
+  }
+  return {root, refs, cfg};
+}
+
+/* ---------- 機体データ ---------- */
+const CRAFTS = [
+  {
+    key:'a380', label:'A380',
+    hud:'AIRBUS <span>A380-800</span>', sub:"WORLD'S LARGEST PASSENGER AIRLINER",
+    specs:'全長<b>72.7 m</b><br>全幅<b>79.8 m</b><br>全高<b>24.1 m</b><br>最大離陸重量<b>575 t</b><br>標準座席数<b>約545席</b>',
+    L:36, ry:3.55, rz:3.1, noseLen:6.4, tailLen:9.5,
+    cockpit:{x:13.7, y:.4, s:1.5},
+    decks:[{y:1.35, zf:.74},{y:-.55, zf:.97}], winRows:30, winStep:.72,
+    wingScale:1, wingX:4.5, wingY:-1.6, wingZ0:1.2, winglet:false,
+    finColor:0x2f7bd9, tailScale:1,
+    engines:[[3.6,6.3],[3.6,-6.3],[.2,12.6],[.2,-12.6]], engScale:1, engY:-2.9,
+    gear:{noseX:11.5, pivotY:-2.6, strut:3.7, wheelR:.8, mains:[[-0.5,1],[-0.5,-1],[-4.5,1],[-4.5,-1]], mainZ:2.6, bogie:4},
+    groundY:-1.55, parkY:1.2, camNose:14, camUp:2.6
+  },
+  {
+    key:'a320', label:'A320neo',
+    hud:'AIRBUS <span>A320neo</span>', sub:'SHARKLET-EQUIPPED NARROWBODY',
+    specs:'全長<b>37.6 m</b><br>全幅<b>35.8 m</b><br>全高<b>11.8 m</b><br>最大離陸重量<b>79 t</b><br>標準座席数<b>約165席</b>',
+    L:22, ry:2.0, rz:2.0, noseLen:4.2, tailLen:6.5,
+    cockpit:{x:8.4, y:.35, s:1.0},
+    decks:[{y:.45, zf:.93}], winRows:22, winStep:.7,
+    wingScale:.62, wingX:2.6, wingY:-1.15, wingZ0:.8, winglet:true,
+    finColor:0x2f7bd9, tailScale:.62,
+    engines:[[2.4,3.6],[2.4,-3.6]], engScale:.75, engY:-2.3,
+    gear:{noseX:7.0, pivotY:-1.6, strut:2.6, wheelR:.6, mains:[[-1.0,1],[-1.0,-1]], mainZ:1.7, bogie:2},
+    groundY:-4.8, parkY:-1.4, camNose:9, camUp:1.8
+  }
+];
+
+/* ---------- 機体の載せ替え ---------- */
+const ship = new THREE.Group();     // 位置と機首方位
+const bank = new THREE.Group();     // ロール
+ship.add(bank); scene.add(ship);
+const PARK_QUAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI/2, 0));
+
+let craft = null, route = null;
+function makeRoute(gy){
+  return new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-220, gy, 0),
+    new THREE.Vector3(-80,  gy, 0),
+    new THREE.Vector3( 90,  gy, 0),
+    new THREE.Vector3(215,  gy+14, 0),
+    new THREE.Vector3(330,  gy+52, -40),
+    new THREE.Vector3(355,  gy+82, -155),
+    new THREE.Vector3(170,  gy+95, -255),
+    new THREE.Vector3(-180, gy+95, -255),
+    new THREE.Vector3(-375, gy+74, -155),
+    new THREE.Vector3(-410, gy+38, -30),
+    new THREE.Vector3(-305, gy+8, 0),
+  ], true, 'catmullrom', 0.4);
+}
+function setCraft(i){
+  if(craft) bank.remove(craft.built.root);
+  const cfg = CRAFTS[i];
+  const built = buildAircraft(cfg);
+  built.root.rotation.y = -Math.PI/2;   // 機首を+z（lookAt用）
+  bank.add(built.root);
+  craft = {i, cfg, built};
+  route = makeRoute(cfg.groundY);
+  document.getElementById('hudTitle').innerHTML = cfg.hud;
+  document.getElementById('hudSub').textContent = cfg.sub;
+  document.getElementById('specs').innerHTML = cfg.specs;
+  document.getElementById('btnCraft').textContent = '機体：' + cfg.label;
+}
+
+/* ---------- カメラ（自由 / 追跡 / コクピット） ---------- */
+let theta = .7, phi = 1.18, radius = 62;
+let autoRotate = true, camMode = 0;   // 0自由 1追跡 2コクピット
+const CAM_LABELS = ['視点：自由', '視点：追跡', '視点：コクピット'];
+const PARK_TARGET = new THREE.Vector3(0, .5, 0);
+const target = PARK_TARGET.clone();
+const _fwd = new THREE.Vector3(), _q = new THREE.Quaternion();
+
+function updateCamera(){
+  if(camMode === 0){
+    phi = Math.max(.15, Math.min(Math.PI - .35, phi));
+    radius = Math.max(15, Math.min(500, radius));
+    camera.position.set(
+      target.x + radius*Math.sin(phi)*Math.cos(theta),
+      target.y + radius*Math.cos(phi),
+      target.z + radius*Math.sin(phi)*Math.sin(theta));
+    camera.lookAt(target);
+  }else if(camMode === 1){
+    _fwd.set(0,0,1).applyQuaternion(ship.quaternion);
+    const d = craft.cfg.L * 1.6;
+    camera.position.lerp(new THREE.Vector3(
+      ship.position.x - _fwd.x*d,
+      ship.position.y + d*.32,
+      ship.position.z - _fwd.z*d), .08);
+    camera.lookAt(ship.position.x, ship.position.y + 2, ship.position.z);
+  }else{
+    bank.getWorldQuaternion(_q);
+    _fwd.set(0,0,1).applyQuaternion(_q);
+    const up = new THREE.Vector3(0,1,0).applyQuaternion(_q);
+    camera.position.copy(ship.position)
+      .addScaledVector(_fwd, craft.cfg.camNose)
+      .addScaledVector(up, craft.cfg.camUp);
+    camera.up.copy(up);
+    camera.lookAt(camera.position.clone().addScaledVector(_fwd, 100));
+    return;
+  }
+  camera.up.set(0,1,0);
+}
+
+let dragging = false, px = 0, py = 0, pinch = 0;
+canvas.addEventListener('pointerdown', e => { dragging = true; px = e.clientX; py = e.clientY; });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  if(!dragging || camMode !== 0) return;
+  theta += (e.clientX - px)*.006;
+  phi   -= (e.clientY - py)*.006;
+  px = e.clientX; py = e.clientY;
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); radius *= 1 + Math.sign(e.deltaY)*.08; }, {passive:false});
+canvas.addEventListener('touchstart', e => { if(e.touches.length===2) pinch = Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY); }, {passive:true});
+canvas.addEventListener('touchmove', e => {
+  if(e.touches.length===2){
+    const d = Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY);
+    radius *= pinch/d; pinch = d; dragging = false;
+  }
+}, {passive:true});
+
+/* ---------- 状態 ---------- */
+let mode = 'park';                 // park | auto | manual
+let gearTarget = 0, gearT = 0, flapTarget = 0, flapT = 0;
+let u = 0, spd = 0.0002;
+const man = {thr:0, spd:0, yaw:Math.PI/2, pitch:0, roll:0};
+const input = {thrUp:false, thrDn:false, up:false, down:false, left:false, right:false};
+const ease = x => x*x*(3-2*x);
+
+/* ---------- UI ---------- */
+const $ = id => document.getElementById(id);
+function syncButtons(){
+  $('btnGear').classList.toggle('on', gearTarget===1);
+  $('btnGear').textContent = gearTarget===1 ? 'ギア収納' : 'ギア展開';
+  $('btnFlaps').classList.toggle('on', flapTarget===1);
+}
+$('btnGear').onclick = () => { gearTarget = 1-gearTarget; syncButtons(); };
+$('btnFlaps').onclick = () => { flapTarget = 1-flapTarget; syncButtons(); };
+$('btnRotate').onclick = function(){ autoRotate = !autoRotate; this.classList.toggle('on', autoRotate); };
+$('btnView').onclick = () => { theta = .7; phi = 1.18; radius = 62; camMode = 0; $('btnCam').textContent = CAM_LABELS[0]; };
+$('btnDay').onclick = () => { night = !night; applyTime(); };
+$('btnCam').onclick = function(){ camMode = (camMode+1)%3; this.textContent = CAM_LABELS[camMode]; };
+$('btnCraft').onclick = () => { toPark(); setCraft((craft.i+1)%CRAFTS.length); };
+$('btnFly').onclick = function(){
+  if(mode === 'auto'){ toPark(); }
+  else{
+    mode = 'auto'; u = .002; spd = .0002;
+    gearTarget = 1; flapTarget = 1; syncButtons();
+    this.classList.add('on'); this.textContent = '駐機に戻す';
+  }
+};
+$('btnMan').onclick = function(){
+  if(mode === 'manual'){ toPark(); return; }
+  mode = 'manual';
+  document.body.classList.add('manual');
+  this.classList.add('on'); this.textContent = '操縦終了';
+  $('btnFly').classList.remove('on'); $('btnFly').textContent = '離陸（自動）';
+  // 滑走路端にセット
+  man.thr = 0; man.spd = 0; man.yaw = Math.PI/2; man.pitch = 0; man.roll = 0;
+  ship.position.set(-225, craft.cfg.groundY, 0);
+  gearTarget = 1; flapTarget = 1; syncButtons();
+  if(camMode === 0){ camMode = 1; $('btnCam').textContent = CAM_LABELS[1]; }
+};
+function toPark(){
+  mode = 'park';
+  document.body.classList.remove('manual');
+  $('btnFly').classList.remove('on'); $('btnFly').textContent = '離陸（自動）';
+  $('btnMan').classList.remove('on'); $('btnMan').textContent = '操縦する';
+}
+
+// 操縦パッド（押している間だけ有効）
+document.querySelectorAll('.pbtn').forEach(b => {
+  const k = b.dataset.k;
+  const on = e => { e.preventDefault(); input[k] = true; b.classList.add('held'); };
+  const off = () => { input[k] = false; b.classList.remove('held'); };
+  b.addEventListener('pointerdown', on);
+  b.addEventListener('pointerup', off);
+  b.addEventListener('pointercancel', off);
+  b.addEventListener('pointerleave', off);
+});
+// キーボードでも操作可能（PC用）
+const KEYMAP = {ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right', KeyW:'thrUp', KeyS:'thrDn'};
+addEventListener('keydown', e => { if(KEYMAP[e.code]){ input[KEYMAP[e.code]] = true; e.preventDefault(); } });
+addEventListener('keyup',   e => { if(KEYMAP[e.code]) input[KEYMAP[e.code]] = false; });
+
+/* ---------- ループ ---------- */
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let t = 0;
+const MAXSPD = 2.3, VR = .95;
+
+function loop(){
+  requestAnimationFrame(loop);
+  const gy = craft.cfg.groundY;
+  if(autoRotate && camMode === 0 && !dragging && !reduceMotion) theta += .0035;
+  t += .01;
+
+  if(mode === 'auto'){
+    const airF = Math.max(0, Math.min(1, (ship.position.y - gy)/15));
+    spd += ((0.00075 + 0.0008*airF) - spd)*.012;
+    u = (u + spd)%1;
+    const pos = route.getPointAt(u); pos.y = Math.max(pos.y, gy);
+    ship.position.copy(pos);
+    const ahead = route.getPointAt((u+.005)%1); ahead.y = Math.max(ahead.y, gy);
+    ship.lookAt(ahead);
+    const t1 = route.getTangentAt(u), t2 = route.getTangentAt((u+.015)%1);
+    let dh = Math.atan2(t2.x, t2.z) - Math.atan2(t1.x, t1.z);
+    if(dh >  Math.PI) dh -= Math.PI*2;
+    if(dh < -Math.PI) dh += Math.PI*2;
+    bank.rotation.z += (Math.max(-.55, Math.min(.55, -dh*6))*airF - bank.rotation.z)*.04;
+    gearTarget = (u < .14 || u > .88) ? 1 : 0;
+    flapTarget = (u < .18 || u > .82) ? 1 : 0;
+    syncButtons();
+
+  }else if(mode === 'manual'){
+    // 出力
+    if(input.thrUp) man.thr = Math.min(1, man.thr + .008);
+    if(input.thrDn) man.thr = Math.max(0, man.thr - .012);
+    $('thr').textContent = 'PWR ' + Math.round(man.thr*100) + '%';
+    man.spd += (man.thr*MAXSPD - man.spd)*.008;
+    const onGround = ship.position.y <= gy + .02;
+    const spdF = man.spd/MAXSPD;
+
+    // ピッチ
+    if(input.up)   man.pitch = Math.min(.45, man.pitch + .006);
+    if(input.down) man.pitch = Math.max(-.3, man.pitch - .006);
+    if(onGround && man.spd < VR) man.pitch = Math.max(0, man.pitch - .01);
+    if(!input.up && !input.down && !onGround) man.pitch *= .997;
+    // 失速気味なら機首が下がる
+    if(!onGround && man.spd < .6) man.pitch -= .0025;
+
+    // 旋回とバンク
+    let rollT = 0;
+    if(onGround){
+      if(input.left)  man.yaw += .016*spdF;
+      if(input.right) man.yaw -= .016*spdF;
+    }else{
+      if(input.right) rollT = .5;
+      if(input.left)  rollT = -.5;
+      man.yaw -= man.roll*.022*Math.max(.4, spdF);
+    }
+    man.roll += (rollT - man.roll)*.04;
+
+    // 移動
+    const cp2 = Math.cos(man.pitch);
+    ship.position.x += Math.sin(man.yaw)*cp2*man.spd;
+    ship.position.z += Math.cos(man.yaw)*cp2*man.spd;
+    let vy = Math.sin(man.pitch)*man.spd;
+    if(onGround && man.spd < VR) vy = Math.min(vy, 0);
+    if(!onGround) vy -= Math.max(0, .55 - man.spd)*.09;   // 沈下
+    ship.position.y = Math.max(gy, ship.position.y + vy);
+    if(ship.position.y <= gy && man.pitch < 0){ man.pitch = 0; }
+    if(onGround && !input.thrUp && man.thr === 0) man.spd *= .985;  // 地上減速
+    // 場外に出すぎない
+    const R = Math.hypot(ship.position.x, ship.position.z);
+    if(R > 800){ ship.position.x *= 800/R; ship.position.z *= 800/R; }
+
+    ship.quaternion.setFromEuler(new THREE.Euler(-man.pitch, man.yaw, 0, 'YXZ'));
+    bank.rotation.z += (man.roll - bank.rotation.z)*.06;
+
+  }else{
+    // 駐機
+    const gNow = ease(Math.max(0, Math.min(1, gearT)));
+    const hover = reduceMotion ? 0 : Math.sin(t)*.25*(1-gNow);
+    const py = craft.cfg.parkY + (gy - craft.cfg.parkY)*gNow + hover;
+    ship.position.lerp(new THREE.Vector3(0, py, 0), .05);
+    ship.quaternion.slerp(PARK_QUAT, .05);
+    bank.rotation.z *= .94;
+  }
+
+  // ギア・フラップ
+  gearT += (gearTarget - gearT)*.035;
+  flapT += (flapTarget - flapT)*.05;
+  const g = ease(Math.max(0, Math.min(1, gearT)));
+  const f = ease(Math.max(0, Math.min(1, flapT)));
+  craft.built.refs.noseGear.rotation.z = -(1-g)*1.65;          // 前脚は後方へ
+  for(const mg of craft.built.refs.mainGears) mg.rotation.x = mg.userData.side*(1-g)*1.5;
+  for(const fp of craft.built.refs.flapPivots) fp.rotation.z = f*.62;
+
+  target.lerp(mode === 'park' ? PARK_TARGET : ship.position, .06);
+  updateCamera();
+  renderer.render(scene, camera);
+}
+
+/* ---------- 初期化 ---------- */
+function resize(){
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+setCraft(0);
+ship.quaternion.copy(PARK_QUAT);
+ship.position.set(0, CRAFTS[0].parkY, 0);
+applyTime();
+syncButtons();
+resize();
+loop();
+</script>
+</body>
+</html>
